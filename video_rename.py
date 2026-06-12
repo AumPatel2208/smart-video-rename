@@ -908,7 +908,8 @@ def process_videos(video_files: List[Path], output_dir: Path,
                    max_proxy_size: float = 20.0,
                    detect_slate: bool = False,
                    csv_path: Optional[Path] = None,
-                   model: str = DEFAULT_MODEL) -> List[VideoBackupEntry]:
+                   model: str = DEFAULT_MODEL,
+                   stop_event=None) -> List[VideoBackupEntry]:
     """Process multiple videos, optionally in parallel."""
     entries = []
 
@@ -925,6 +926,11 @@ def process_videos(video_files: List[Path], output_dir: Path,
             }
 
             for future in as_completed(futures):
+                if stop_event and stop_event.is_set():
+                    for f in futures:
+                        f.cancel()
+                    _log('\nStopped — remaining videos cancelled.')
+                    break
                 video_path = futures[future]
                 try:
                     entry = future.result()
@@ -934,6 +940,9 @@ def process_videos(video_files: List[Path], output_dir: Path,
                     _log(f"Error processing {video_path.name}: {e}")
     else:
         for video_path in video_files:
+            if stop_event and stop_event.is_set():
+                _log('\nStopped — remaining videos skipped.')
+                break
             entry = process_single_video(video_path, output_dir, client,
                                          dry_run, max_proxy_size, detect_slate, csv_path, model)
             if entry:
@@ -969,6 +978,7 @@ def run_processing(
     detect_slate: bool = False,
     model: str = DEFAULT_MODEL,
     on_progress: Optional[Callable] = None,
+    stop_event=None,
 ) -> dict:
     """Process videos in a directory.
 
@@ -1039,6 +1049,7 @@ def run_processing(
         detect_slate=detect_slate,
         csv_path=csv_path,
         model=model,
+        stop_event=stop_event,
     )
 
     backup.entries = entries

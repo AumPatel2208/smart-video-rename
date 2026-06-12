@@ -4,6 +4,7 @@
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 from nicegui import ui, run
@@ -295,6 +296,8 @@ def build_ui() -> None:
                     rows=[],
                 ).classes('w-full')
 
+            _stop_event: list = [None]
+
             async def start_processing() -> None:
                 directory = dir_in.value.strip()
                 if not directory:
@@ -304,7 +307,12 @@ def build_ui() -> None:
                 # Use the selected key (empty string → None → falls back to env var)
                 api_key = key_select.value or None
 
+                stop_event = threading.Event()
+                _stop_event[0] = stop_event
+
                 proc_btn.set_enabled(False)
+                stop_btn.set_enabled(True)
+                stop_btn.set_visibility(True)
                 results_card.visible = False
                 proc_log.clear()
 
@@ -321,6 +329,7 @@ def build_ui() -> None:
                         detect_slate=slate_cb.value,
                         model=model_sel.value,
                         on_progress=proc_log.push,
+                        stop_event=stop_event,
                     )
                     results_tbl.rows = [
                         {
@@ -333,17 +342,34 @@ def build_ui() -> None:
                     ]
                     results_tbl.update()
                     results_card.visible = bool(result['entries'])
-                    ui.notify(
-                        f"Done — {result['processed']}/{result['total']} processed",
-                        type='positive',
-                    )
+                    if stop_event.is_set():
+                        ui.notify(
+                            f"Stopped — {result['processed']}/{result['total']} processed",
+                            type='warning',
+                        )
+                    else:
+                        ui.notify(
+                            f"Done — {result['processed']}/{result['total']} processed",
+                            type='positive',
+                        )
                 except Exception as exc:
                     proc_log.push(f'\nERROR: {exc}')
                     ui.notify(str(exc), type='negative')
                 finally:
+                    _stop_event[0] = None
                     proc_btn.set_enabled(True)
+                    stop_btn.set_visibility(False)
 
-            proc_btn = ui.button('Process videos', on_click=start_processing).props('color=primary')
+            def _stop_processing() -> None:
+                if _stop_event[0]:
+                    _stop_event[0].set()
+                    proc_log.push('\nStop requested — finishing current video then halting...')
+                    stop_btn.set_enabled(False)
+
+            with ui.row().classes('items-center gap-2'):
+                proc_btn = ui.button('Process videos', on_click=start_processing).props('color=primary')
+                stop_btn = ui.button('Stop', on_click=_stop_processing).props('color=negative flat')
+                stop_btn.set_visibility(False)
 
         # ── Backup / Restore tab ──────────────────────────────────────────────
         with ui.tab_panel(t_restore):
