@@ -25,7 +25,7 @@ a = Analysis(
         'whisper',
         'PIL',
         'tkinter',
-        'pywebview',
+        'webview',
     ],
     hookspath=[],
     runtime_hooks=[],

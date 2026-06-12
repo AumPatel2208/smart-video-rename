@@ -16,6 +16,8 @@ import pytest
 
 import video_rename
 from video_rename import (
+    DEFAULT_MODEL,
+    MODEL_LABELS,
     DEFAULT_EXTENSIONS,
     BackupLog,
     OriginalMetadata,
@@ -31,7 +33,12 @@ from video_rename import (
     get_video_duration,
     get_video_files,
     get_video_metadata,
+    list_available_model_options,
     load_backup,
+    model_code_from_name,
+    model_label_for_code,
+    model_options_from_models,
+    normalize_model,
     restore_from_backup,
     restore_metadata,
     run_processing,
@@ -98,6 +105,90 @@ class TestFfmpegBin:
              patch.object(sys, '_MEIPASS', str(tmp_path), create=True):
             result = video_rename._ffmpeg_bin('ffmpeg')
         assert result == 'ffmpeg'
+
+    def test_exposes_bundled_bin_on_path_for_whisper(self, tmp_path, monkeypatch):
+        bundled_bin = tmp_path / 'bin'
+        bundled_bin.mkdir()
+        (bundled_bin / 'ffmpeg').touch()
+        monkeypatch.setenv('PATH', '/usr/bin')
+
+        with patch.object(sys, 'frozen', True, create=True), \
+             patch.object(sys, '_MEIPASS', str(tmp_path), create=True):
+            video_rename._ensure_bundled_ffmpeg_on_path()
+
+        assert os.environ['PATH'].split(os.pathsep)[0] == str(bundled_bin)
+
+
+# ── Model selection ───────────────────────────────────────────────────────────
+
+class TestModelSelection:
+    class FakeModel:
+        def __init__(self, name, display_name, supported_actions):
+            self.name = name
+            self.display_name = display_name
+            self.supported_actions = supported_actions
+
+    def test_default_model_is_current_gemini_flash(self):
+        assert DEFAULT_MODEL == 'gemini-2.5-flash'
+        assert DEFAULT_MODEL in MODEL_LABELS
+
+    def test_legacy_gemma_model_maps_to_default(self):
+        assert normalize_model('gemma-3-27b-it') == DEFAULT_MODEL
+
+    def test_unknown_model_is_preserved_for_dynamic_list_models_results(self):
+        assert normalize_model('gemma-3-12b-it') == 'gemma-3-12b-it'
+
+    def test_model_code_strips_resource_prefixes(self):
+        assert model_code_from_name('models/gemini-2.5-flash') == 'gemini-2.5-flash'
+        assert (
+            model_code_from_name('publishers/google/models/gemma-3-12b-it')
+            == 'gemma-3-12b-it'
+        )
+
+    def test_model_label_includes_exact_code(self):
+        assert (
+            model_label_for_code('gemini-2.5-flash', 'Gemini 2.5 Flash')
+            == 'Gemini 2.5 Flash (gemini-2.5-flash)'
+        )
+
+    def test_model_options_include_gemini_and_gemma_generate_content_models(self):
+        options = model_options_from_models([
+            self.FakeModel(
+                'models/gemini-2.5-flash', 'Gemini 2.5 Flash',
+                ['generateContent'],
+            ),
+            self.FakeModel(
+                'models/gemma-3-12b-it', 'Gemma 3 12B',
+                ['generateContent'],
+            ),
+            self.FakeModel(
+                'models/text-embedding-004', 'Embedding',
+                ['embedContent'],
+            ),
+            self.FakeModel(
+                'models/gemini-2.5-flash-image', 'Image model',
+                ['predict'],
+            ),
+        ])
+
+        assert list(options) == ['gemini-2.5-flash', 'gemma-3-12b-it']
+
+    def test_list_available_model_options_calls_model_service_list(self):
+        fake_client = MagicMock()
+        fake_client.models.list.return_value = [
+            self.FakeModel(
+                'models/gemini-2.5-flash', 'Gemini 2.5 Flash',
+                ['generateContent'],
+            )
+        ]
+        with patch('video_rename.genai.Client', return_value=fake_client) as mock_client:
+            options = list_available_model_options(api_key='key-123')
+
+        mock_client.assert_called_once_with(api_key='key-123')
+        fake_client.models.list.assert_called_once_with(config={'page_size': 1000})
+        assert options == {
+            'gemini-2.5-flash': 'Gemini 2.5 Flash (gemini-2.5-flash)',
+        }
 
 
 # ── get_video_files ───────────────────────────────────────────────────────────
@@ -471,11 +562,11 @@ class TestRunProcessing:
 
         with patch('video_rename.genai') as mock_genai, \
              patch('video_rename.get_video_metadata', return_value=OriginalMetadata()), \
-             patch('video_rename.analyze_video_with_frames', return_value=fake_meta), \
+             patch('video_rename.analyze_video', return_value=fake_meta), \
              patch('subprocess.run', return_value=MagicMock(returncode=0, stdout='10.0\n', stderr='')):
             mock_genai.Client.return_value = MagicMock()
             result = run_processing(
-                str(tmp_path), dry_run=True, model='gemma-3-27b-it',
+                str(tmp_path), dry_run=True,
                 on_progress=lambda _: None,
             )
 
@@ -533,6 +624,24 @@ class TestRunRestore:
 # ── Retry logic in analyze_video ─────────────────────────────────────────────
 
 class TestAnalyzeVideoRetry:
+    def test_generate_content_uses_requested_model(self):
+        fake_meta = VideoMetadata(filename='f', description='d', tags=['t'])
+        mock_client = MagicMock()
+        mock_file = MagicMock()
+        mock_file.state = 'ACTIVE'
+        mock_file.name = 'files/abc'
+        mock_client.files.upload.return_value = mock_file
+        mock_response = MagicMock()
+        mock_response.text = fake_meta.model_dump_json()
+        mock_client.models.generate_content.return_value = mock_response
+
+        result = video_rename.analyze_video(
+            'proxy.mp4', mock_client, model='gemma-3-27b-it'
+        )
+
+        assert result.filename == 'f'
+        assert mock_client.models.generate_content.call_args.kwargs['model'] == DEFAULT_MODEL
+
     def test_retries_on_503_and_succeeds(self):
         fake_meta = VideoMetadata(filename='f', description='d', tags=['t'])
         mock_client = MagicMock()

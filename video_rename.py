@@ -34,6 +34,96 @@ load_dotenv()
 # GUI sets this to its own callback via run_processing(on_progress=...); CLI keeps print.
 _log: Callable = print
 
+DEFAULT_MODEL = 'gemini-2.5-flash'
+MODEL_LABELS = {
+    DEFAULT_MODEL: 'Gemini 2.5 Flash',
+}
+LEGACY_MODEL_ALIASES = {
+    'gemma-3-27b-it': DEFAULT_MODEL,
+}
+MODEL_FAMILIES = ('gemini-', 'gemma-')
+GENERATE_CONTENT_ACTION = 'generateContent'
+
+
+def normalize_model(model: Optional[str]) -> str:
+    """Return a supported Gemini model code, mapping stale saved choices."""
+    if not model:
+        return DEFAULT_MODEL
+    return LEGACY_MODEL_ALIASES.get(model, model)
+
+
+def model_code_from_name(name: Optional[str]) -> str:
+    """Return the model id accepted by generate_content from a list-models name."""
+    if not name:
+        return ''
+    if '/models/' in name:
+        return name.rsplit('/models/', 1)[1]
+    if name.startswith('models/'):
+        return name.split('/', 1)[1]
+    return name.rsplit('/', 1)[-1]
+
+
+def model_label_for_code(code: str, display_name: Optional[str] = None) -> str:
+    """Create a concise label while keeping the exact model code visible."""
+    label = (display_name or '').strip() or code
+    return label if code in label else f'{label} ({code})'
+
+
+def model_options_from_models(models) -> dict[str, str]:
+    """Build selectable Gemini/Gemma generateContent model options."""
+    options: dict[str, str] = {}
+    for model in models:
+        code = model_code_from_name(getattr(model, 'name', None))
+        if not code.lower().startswith(MODEL_FAMILIES):
+            continue
+
+        actions = (
+            getattr(model, 'supported_actions', None)
+            or getattr(model, 'supported_generation_methods', None)
+            or []
+        )
+        if GENERATE_CONTENT_ACTION not in actions:
+            continue
+
+        options[code] = model_label_for_code(
+            code, getattr(model, 'display_name', None)
+        )
+
+    return dict(sorted(
+        options.items(),
+        key=lambda item: (item[0] != DEFAULT_MODEL, item[1].lower(), item[0]),
+    ))
+
+
+def list_available_model_options(api_key: Optional[str] = None) -> dict[str, str]:
+    """Call ModelService.ListModels and return supported Gemini/Gemma options."""
+    client = genai.Client(api_key=api_key) if api_key else genai.Client()
+    options = model_options_from_models(
+        client.models.list(config={'page_size': 1000})
+    )
+    return options or dict(MODEL_LABELS)
+
+
+def _bundled_bin_dir() -> Optional[Path]:
+    """Return the PyInstaller bin directory when bundled ffmpeg exists."""
+    if not getattr(sys, 'frozen', False):
+        return None
+    bundled = Path(sys._MEIPASS) / 'bin'  # type: ignore[attr-defined]
+    if (bundled / 'ffmpeg').exists():
+        return bundled
+    return None
+
+
+def _ensure_bundled_ffmpeg_on_path() -> None:
+    """Make bundled ffmpeg visible to libraries that invoke bare 'ffmpeg'."""
+    bundled = _bundled_bin_dir()
+    if bundled is None:
+        return
+    parts = os.environ.get('PATH', '').split(os.pathsep)
+    bundled_str = str(bundled)
+    if bundled_str not in parts:
+        os.environ['PATH'] = os.pathsep.join([bundled_str, *parts])
+
 
 def _ffmpeg_bin(name: str) -> str:
     """Return the path to an ffmpeg binary.
@@ -41,10 +131,11 @@ def _ffmpeg_bin(name: str) -> str:
     When running inside a PyInstaller bundle the vendored binaries live in
     sys._MEIPASS/bin/.  Otherwise we fall back to whatever is on PATH.
     """
-    if getattr(sys, 'frozen', False):
-        bundled = Path(sys._MEIPASS) / 'bin' / name  # type: ignore[attr-defined]
-        if bundled.exists():
-            return str(bundled)
+    bundled = _bundled_bin_dir()
+    if bundled is not None:
+        binary = bundled / name
+        if binary.exists():
+            return str(binary)
     return name  # rely on PATH
 
 
@@ -222,11 +313,12 @@ def extract_audio(video_path: str, output_path: str) -> bool:
 
 def transcribe_audio(audio_path: str) -> str:
     """Transcribe audio using OpenAI Whisper."""
+    _ensure_bundled_ffmpeg_on_path()
     import whisper
 
     model = whisper.load_model("turbo")
     result = model.transcribe(audio_path)
-    return result["text"]
+    return str(result["text"])
 
 
 def extract_frames(video_path: str, output_dir: str, num_frames: int = 32) -> List[str]:
@@ -311,15 +403,25 @@ def restore_metadata(input_path: str, output_path: str,
 
 # ============ AI Analysis ============
 
-def analyze_video(proxy_path: str, client: genai.Client, detect_slate: bool = False) -> VideoMetadata:
+def analyze_video(
+    proxy_path: str,
+    client: genai.Client,
+    detect_slate: bool = False,
+    model: str = DEFAULT_MODEL,
+) -> VideoMetadata:
     """Analyze video with Gemini and return structured metadata."""
+    model = normalize_model(model)
     uploaded_file = client.files.upload(file=proxy_path)
+    file_name = uploaded_file.name
+    assert file_name is not None
 
     while uploaded_file.state == "PROCESSING":
-        _log(f'  Waiting for video to be processed. {uploaded_file.name}:{uploaded_file.state}')
+        _log(f'  Waiting for video to be processed. {file_name}:{uploaded_file.state}')
         time.sleep(5)
         _log('')
-        uploaded_file = client.files.get(name=uploaded_file.name)
+        uploaded_file = client.files.get(name=file_name)
+        if uploaded_file.name is not None:
+            file_name = uploaded_file.name
 
     prompt = """Analyze this video and provide metadata for organizing it.
 
@@ -363,7 +465,7 @@ Based on the video content, provide:
     for attempt in range(max_retries):
         try:
             response = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=model,
                 contents=[uploaded_file, prompt],
                 config={
                     "response_mime_type": "application/json",
@@ -372,10 +474,12 @@ Based on the video content, provide:
             )
 
             try:
-                client.files.delete(name=uploaded_file.name)
+                client.files.delete(name=file_name)
             except Exception:
                 pass
 
+            if response.text is None:
+                raise ValueError("Empty response from model")
             return VideoMetadata.model_validate_json(response.text)
 
         except Exception as e:
@@ -388,21 +492,24 @@ Based on the video content, provide:
                 else:
                     _log(f"  Max retries reached. Model still overloaded.")
                     try:
-                        client.files.delete(name=uploaded_file.name)
+                        client.files.delete(name=file_name)
                     except Exception:
                         pass
                     raise
             else:
                 try:
-                    client.files.delete(name=uploaded_file.name)
+                    client.files.delete(name=file_name)
                 except Exception:
                     pass
                 raise
 
+    raise RuntimeError("All retries exhausted")
+
 
 def analyze_video_with_frames(video_path: str, client: genai.Client,
                                detect_slate: bool = False,
-                               num_frames: int = 32) -> VideoMetadata:
+                               num_frames: int = 32,
+                               model: str = DEFAULT_MODEL) -> VideoMetadata:
     """Analyze video using extracted frames and audio transcription (for Gemma model).
 
     This function:
@@ -419,6 +526,7 @@ def analyze_video_with_frames(video_path: str, client: genai.Client,
     Returns:
         VideoMetadata with AI-generated metadata
     """
+    model = normalize_model(model)
     from PIL import Image
 
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -502,9 +610,11 @@ def analyze_video_with_frames(video_path: str, client: genai.Client,
         for attempt in range(max_retries):
             try:
                 response = client.models.generate_content(
-                    model="gemma-3-27b-it",
+                    model=model,
                     contents=contents,
                 )
+                if response.text is None:
+                    raise ValueError("Empty response from model")
                 fixed_response = response.text.replace("```json", "").replace("```", "").strip()
                 return VideoMetadata.model_validate_json(fixed_response)
 
@@ -520,6 +630,8 @@ def analyze_video_with_frames(video_path: str, client: genai.Client,
                         raise
                 else:
                     raise
+
+        raise RuntimeError("All retries exhausted")
 
 
 # ============ Backup/Restore Functions ============
@@ -614,7 +726,7 @@ def format_date_modified(file_path: Path) -> str:
         return ""
 
 
-def append_to_davinci_csv(entry: VideoBackupEntry, csv_path: Path, dry_run: bool = False) -> bool:
+def append_to_davinci_csv(entry: VideoBackupEntry, csv_path: Path) -> bool:
     """Append a single entry to DaVinci Resolve CSV, creating file if needed."""
     try:
         file_exists = csv_path.exists()
@@ -625,19 +737,8 @@ def append_to_davinci_csv(entry: VideoBackupEntry, csv_path: Path, dry_run: bool
             if not file_exists:
                 writer.writeheader()
 
-            new_path = Path(entry.new_path)
-
             tags_str = ', '.join(entry.new_metadata.tags)
             comments = f"Description: {entry.new_metadata.description}\nTags: {tags_str}"
-
-            if not dry_run and new_path.exists():
-                date_modified = format_date_modified(new_path)
-            else:
-                try:
-                    dt = datetime.fromisoformat(entry.processed_at)
-                    date_modified = dt.strftime("%a %b %d %H:%M:%S %Y")
-                except ValueError:
-                    date_modified = ""
 
             row = {
                 'File Name': entry.new_filename,
@@ -654,7 +755,7 @@ def append_to_davinci_csv(entry: VideoBackupEntry, csv_path: Path, dry_run: bool
         return False
 
 
-def export_davinci_csv(backup: BackupLog, csv_path: Path, dry_run: bool = False) -> bool:
+def export_davinci_csv(backup: BackupLog, csv_path: Path) -> bool:
     """Export backup entries to DaVinci Resolve compatible CSV."""
     if not backup.entries:
         _log("No entries to export to CSV")
@@ -666,19 +767,8 @@ def export_davinci_csv(backup: BackupLog, csv_path: Path, dry_run: bool = False)
             writer.writeheader()
 
             for entry in backup.entries:
-                new_path = Path(entry.new_path)
-
                 tags_str = ', '.join(entry.new_metadata.tags)
                 comments = f"Description: {entry.new_metadata.description}\nTags: {tags_str}"
-
-                if not dry_run and new_path.exists():
-                    date_modified = format_date_modified(new_path)
-                else:
-                    try:
-                        dt = datetime.fromisoformat(entry.processed_at)
-                        date_modified = dt.strftime("%a %b %d %H:%M:%S %Y")
-                    except ValueError:
-                        date_modified = ""
 
                 row = {
                     'File Name': entry.new_filename,
@@ -702,22 +792,25 @@ def process_single_video(video_path: Path, output_dir: Path,
                          max_proxy_size: float = 20.0,
                          detect_slate: bool = False,
                          csv_path: Optional[Path] = None,
-                         model: str = 'gemini-2.5-flash') -> Optional[VideoBackupEntry]:
+                         model: str = DEFAULT_MODEL) -> Optional[VideoBackupEntry]:
     """Process a single video file and return backup entry."""
+    model = normalize_model(model)
     _log(f"\nProcessing: {video_path.name}")
     _log(f"  Using model: {model}")
 
     _log("  Reading original metadata...")
     original_metadata = get_video_metadata(str(video_path))
 
-    use_gemma = model == 'gemma-3-27b-it'
+    use_gemma = model.startswith('gemma-')
 
     if use_gemma:
         _log("  Analyzing with Gemma (frames + audio transcription)...")
         if detect_slate:
             _log("  (Slate detection enabled)")
         try:
-            new_metadata = analyze_video_with_frames(str(video_path), client, detect_slate)
+            new_metadata = analyze_video_with_frames(
+                str(video_path), client, detect_slate, model=model
+            )
         except Exception as e:
             _log(f"  Error analyzing video: {e}")
             return None
@@ -738,7 +831,7 @@ def process_single_video(video_path: Path, output_dir: Path,
             if detect_slate:
                 _log("  (Slate detection enabled)")
             try:
-                new_metadata = analyze_video(proxy_path, client, detect_slate)
+                new_metadata = analyze_video(proxy_path, client, detect_slate, model=model)
             except Exception as e:
                 _log(f"  Error analyzing video: {e}")
                 return None
@@ -772,7 +865,7 @@ def process_single_video(video_path: Path, output_dir: Path,
             processed_at=datetime.now().isoformat()
         )
         if csv_path:
-            append_to_davinci_csv(entry, csv_path, dry_run)
+            append_to_davinci_csv(entry, csv_path)
         return entry
 
     _log(f"  Writing metadata...")
@@ -799,7 +892,7 @@ def process_single_video(video_path: Path, output_dir: Path,
                 processed_at=datetime.now().isoformat()
             )
             if csv_path:
-                append_to_davinci_csv(entry, csv_path, dry_run)
+                append_to_davinci_csv(entry, csv_path)
             return entry
         else:
             _log("  Error: Failed to write metadata")
@@ -815,7 +908,7 @@ def process_videos(video_files: List[Path], output_dir: Path,
                    max_proxy_size: float = 20.0,
                    detect_slate: bool = False,
                    csv_path: Optional[Path] = None,
-                   model: str = 'gemini-2.5-flash') -> List[VideoBackupEntry]:
+                   model: str = DEFAULT_MODEL) -> List[VideoBackupEntry]:
     """Process multiple videos, optionally in parallel."""
     entries = []
 
@@ -874,7 +967,7 @@ def run_processing(
     workers: int = 4,
     max_proxy_size: float = 20.0,
     detect_slate: bool = False,
-    model: str = 'gemma-3-27b-it',
+    model: str = DEFAULT_MODEL,
     on_progress: Optional[Callable] = None,
 ) -> dict:
     """Process videos in a directory.
@@ -889,7 +982,7 @@ def run_processing(
         workers: Thread count when parallel=True.
         max_proxy_size: Proxy size cap in MB (Gemini model only).
         detect_slate: Extract scene/shot/take from clapperboard.
-        model: 'gemini-2.5-flash' or 'gemma-3-27b-it'.
+        model: Gemini API model code. Stale saved model names are mapped to the default.
         on_progress: Callable(str) that receives log messages. Defaults to print.
 
     Returns:
@@ -900,6 +993,10 @@ def run_processing(
     """
     global _log
     _log = on_progress or print
+    requested_model = model
+    model = normalize_model(model)
+    if requested_model != model:
+        _log(f"Model '{requested_model}' is no longer available; using '{model}' instead.")
 
     if api_key:
         os.environ['GOOGLE_API_KEY'] = api_key
@@ -1084,9 +1181,11 @@ Output:
     parser.add_argument(
         '--model', '-m',
         type=str,
-        choices=['gemini-2.5-flash', 'gemma-3-27b-it'],
-        default='gemma-3-27b-it',
-        help='AI model to use: gemini-2.5-flash (full video, only 20 requests per day) or gemma-3-27b-it (32 frames + audio transcription, 14.4k requests per day). Default: gemma-3-27b-it'
+        default=DEFAULT_MODEL,
+        help=(
+            'AI model code to use. The app can refresh this list from '
+            f'ModelService.ListModels. Default: {DEFAULT_MODEL}'
+        )
     )
 
     return parser.parse_args()

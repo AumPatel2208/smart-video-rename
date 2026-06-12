@@ -1,2 +1,22 @@
-*.envtests/__pycache__
+# Local environment and secrets
+.env
+.env.*
+
+# macOS
+.DS_Store
+
+# Python caches
 __pycache__/
+*.py[cod]
+.pytest_cache/
+
+# PyInstaller/build outputs
+build/
+dist/
+
+# Vendored binaries populated by build scripts
+bin/ffmpeg
+bin/ffprobe
+
+# Generated scratch output
+output_frames/

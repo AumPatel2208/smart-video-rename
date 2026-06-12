@@ -21,7 +21,7 @@ fi
 
 # ── PyInstaller ───────────────────────────────────────────────────────────────
 echo "Running PyInstaller..."
-pyinstaller smart_video_rename.spec --clean
+pyinstaller smart_video_rename.spec --clean --noconfirm
 
 # ── Platform installer ────────────────────────────────────────────────────────
 if [[ "$OSTYPE" == "darwin"* ]]; then

@@ -1,9 +1,9 @@
 """
 Tests for the config-persistence and key-management logic in app.py.
 
-app.py calls ui.run() at module level, so we stub out the entire nicegui
-package before importing.  The UI widget calls become no-ops and the pure
-Python config functions can be exercised normally.
+We stub out NiceGUI, video_rename, and google.genai before importing so pure
+Python helpers and startup wiring can be exercised without loading GUI or AI
+dependencies.
 """
 
 import json
@@ -20,6 +20,77 @@ for _mod in ('nicegui', 'nicegui.run', 'video_rename', 'google.genai'):
     sys.modules.setdefault(_mod, MagicMock())
 
 import app  # noqa: E402  (import after sys.modules patching)
+
+
+# ── NiceGUI startup ───────────────────────────────────────────────────────────
+
+class TestNiceGuiStartup:
+    def test_main_uses_root_callable_to_avoid_script_mode(self):
+        app.ui.run.reset_mock()
+
+        app.main()
+
+        app.ui.run.assert_called_once()
+        kwargs = app.ui.run.call_args.kwargs
+        assert kwargs['root'] is app.build_ui
+        assert kwargs['native'] is True
+        assert kwargs['reload'] is False
+
+
+# ── Copyable logs ─────────────────────────────────────────────────────────────
+
+class TestBufferedLog:
+    class FakeOutput:
+        def __init__(self):
+            self.value = None
+
+        def set_value(self, value):
+            self.value = value
+
+    def test_push_updates_output_text(self):
+        output = self.FakeOutput()
+        log = app._BufferedLog(output, max_lines=10)
+
+        log.push('first')
+        log.push('second')
+
+        assert output.value == 'first\nsecond'
+        assert log.text == 'first\nsecond'
+
+    def test_max_lines_are_capped(self):
+        output = self.FakeOutput()
+        log = app._BufferedLog(output, max_lines=2)
+
+        log.push('one')
+        log.push('two')
+        log.push('three')
+
+        assert output.value == 'two\nthree'
+
+    def test_clear_empties_output(self):
+        output = self.FakeOutput()
+        log = app._BufferedLog(output, max_lines=10)
+
+        log.push('line')
+        log.clear()
+
+        assert output.value == ''
+        assert log.text == ''
+
+
+# ── Model options ─────────────────────────────────────────────────────────────
+
+class TestModelOptions:
+    def test_selected_dynamic_model_is_kept_in_fallback_options(self):
+        options = app._model_options_for_selected('gemma-3-12b-it')
+
+        assert options['gemma-3-12b-it'] == 'gemma-3-12b-it'
+
+    def test_legacy_model_is_normalized_in_fallback_options(self):
+        options = app._model_options_for_selected('gemma-3-27b-it')
+
+        assert 'gemma-3-27b-it' not in options
+        assert 'gemini-2.5-flash' in options
 
 
 # ── _mask ─────────────────────────────────────────────────────────────────────
@@ -149,6 +220,13 @@ class TestConfigPersistence:
         assert cfg['model'] == 'gemini-2.5-flash'
         assert cfg['workers'] == app._DEFAULTS['workers']
         assert cfg['api_keys'] == []
+
+    def test_legacy_model_is_normalized(self, tmp_path):
+        p = tmp_path / 'settings.json'
+        p.write_text(json.dumps({'model': 'gemma-3-27b-it'}))
+        with patch.object(app, '_config_path', return_value=p):
+            cfg = app._load_cfg()
+        assert cfg['model'] == 'gemini-2.5-flash'
 
     def test_saved_file_is_valid_json(self, tmp_path):
         p = tmp_path / 'settings.json'
