@@ -1,0 +1,53 @@
+# Smart Video Rename · Desktop design review
+
+**Proposal only.** A first-time user should be able to name three clips, understand what Google receives and what it might cost, and find the originals again without opening a terminal.
+
+[1 · Connect](connect.png) / [2 · Choose clips](choose.png) / [3 · Review names](review.png)
+
+Use the Connect screen’s consistent sidebar, film/play mark and type scale throughout. Use native window controls on each OS. Keep the main action visible at small window heights. Collapse the sidebar into a step indicator and stack each original above its editable name at narrow widths. Use visible keyboard focus, text alongside status icons and accessible names for every clip checkbox.
+
+## First visit
+
+Offer “Try sample clips” using bundled examples and prewritten results, with no key or network. History and restore also work without a key. For real suggestions, explain that an API key lets this app use a Google project’s allowance. Returning users with a working key go straight to Choose clips.
+
+1. Open [Google AI Studio](https://aistudio.google.com/apikey) in the browser and sign in. Accept Google’s terms if prompted.
+2. Choose Create API key. Select or create a project. Check its [billing status](https://aistudio.google.com/billing) before continuing. Link to [Google’s key guide](https://ai.google.dev/gemini-api/docs/api-key) for existing projects and access issues.
+3. Copy the key, paste it into the masked field and select Test connection. Check model access without sending footage. Offer session-only use or save in the OS credential store. Allow adding, switching and removing keys in Settings. Never print secrets in logs. Offer explicit migration of existing saved credentials.
+4. On failure distinguish invalid key, unavailable model, offline and exhausted quota. Provide the relevant fix and Retry. Never automatically enable billing or switch to another key.
+
+### What does it cost?
+
+Local browsing, editing suggestions, saving, exporting and restoring use no Gemini tokens. **Suggest names sends a smaller video to Google and can cost money even if you never save.** Show whether the proxy contains audio. Explain [Google’s data terms](https://ai.google.dev/gemini-api/terms) before upload, including potential product improvement use on unpaid services where applicable. Let users back out.
+
+Eligible projects can use supported models free within [limits](https://ai.google.dev/gemini-api/docs/rate-limits). A consumer Gemini subscription is unnecessary. Check [API billing](https://ai.google.dev/gemini-api/docs/billing) separately. A paid project can incur charges from its first request. Tokens are units Google counts for the prompt, video, audio and generated answer, including applicable thinking tokens.
+
+[Standard pricing example](https://ai.google.dev/gemini-api/docs/pricing) for Gemini 2.5 Flash-Lite, if available, in USD per million tokens, checked 18 December 2026
+
+| Text, images and video in | Audio in | Output |
+|---|---|---|
+| $0.10 | $0.30 | $0.40 |
+
+100,000 video/text tokens and 5,000 output tokens with no audio would cost **$0.012** on that paid tariff. This is illustrative, independent of the CLI default gemini-2.5-flash. Check live model availability and rates before release. Never infer free eligibility from a valid key. Show model, clip count, duration and estimated paid range before sending. If rates or usage are unknown, say “Cost unknown” and link to pricing. Show reported token totals after analysis. Retries can add cost.
+
+## From folder to finished batch
+
+| Existing control | Desktop behavior |
+|---|---|
+| Input directory, --extensions | Drop or browse a folder. List eligible and skipped files locally. Default to MP4, MOV, AVI, MKV, WebM and M4V. Offer custom filters. |
+| --output-dir | Propose a new sibling folder for copies. Also offer moving to a chosen folder or renaming in place, with an explicit summary of originals affected. |
+| --model, --max-proxy-size | Advanced options show refreshable Gemini/Gemma choices, custom model code and 20 MB default. Validate video support and explain unavailable choices. |
+| --parallel, --workers | Default to one at a time. Offer simultaneous processing with four workers initially and explain quota risk. |
+| --detect-slate | Optional experimental scene, shot and take detection. Show editable results. |
+| --dry-run | Suggest names opens review without changing media. Users can leave after preview. Separate local scan from billable analysis. |
+| Metadata and exports | Expand a clip for title, description, tags and slate fields. Keep metadata remux without re-encoding, timestamped JSON and DaVinci Resolve CSV. Show paths and Reveal buttons. |
+| --restore with optional --dry-run | History or Open backup JSON shows old and current paths, metadata and conflicts before confirmation. Support legacy backups. Explain that JSON cannot replace lost video bytes. |
+
+While running, show the current file, stage and completed count. Keep Stop and copyable diagnostics. Stop scheduling work, clean temporary files, retain completed results and offer retry for failed clips only. Review allows skipping clips, editing names with extensions locked and resolving duplicate or invalid names. Finish with saved, skipped and failed counts. Open folder and Show backup are primary recovery routes.
+
+## Production sequence after design approval
+
+1. **Protect existing behavior.** Keep the Python CLI and NiceGUI app runnable. Capture fixture tests for flags, JSON, CSV, cancellation and restore. Current process_single_video removes the source after writing even across folders. Implement copy as a separate operation with no source deletion. Verify space, permissions, unchanged sources and collision-free destinations before writing. Use temporary outputs, validate before publishing and journal each success. Never overwrite unrelated files.
+2. **Prove packaging early.** Use [Tauri 2 with a static Next.js export](https://v2.tauri.app/start/frontend/nextjs/) and a [bundled sidecar](https://v2.tauri.app/develop/sidecar/) for the existing Python engine. No local Next server. Bundle FFmpeg and ffprobe after license review. Smoke-test on clean macOS, Windows and Linux machines without developer tools. Validate drag and drop, Unicode paths and native dialogs.
+3. **Separate analysis from saving.** Share Python functions across CLI and desktop. Exchange versioned JSON events over standard streams via narrowly scoped native commands. Keep keys out of command arguments. Return a per-clip plan so saving edits never repeats Gemini analysis. Record copy versus move in history. Copy jobs leave originals alone during recovery.
+4. **Build the guided flow.** Prototype with sample data first. Test with new users who can explain charges and where originals go before clicking. Then wire real analysis, progress, settings, history and recovery.
+5. **Release gate.** Run existing tests and compare desktop and CLI results on identical fixtures with mocked Gemini. Exercise quota failures, interrupted writes, duplicate names, unsupported containers, missing originals, restore preview and real restore on disposable copies. Verify copy-mode source hashes, keyboard navigation, screen readers and scaled displays. Validate signed installers on all targets before replacing the current desktop distribution.
