@@ -2,6 +2,8 @@
 
 AI-powered video organization with metadata backup/restore.
 
+[New Tauri desktop app, setup and recovery guide](desktop/README.md) · The new desktop app defaults to saving copies. The CLI below renames originals, including when using a separate output directory.
+
 > Note: This is a vibe coded project that's been tested and is working on [Amenno's](https://www.amenno.co.uk) pipeline.
 
 
