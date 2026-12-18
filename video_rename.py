@@ -33,6 +33,7 @@ load_dotenv()
 # Routing all output through _log lets callers (GUI or CLI) capture progress messages.
 # GUI sets this to its own callback via run_processing(on_progress=...); CLI keeps print.
 _log: Callable = print
+_on_usage: Callable = lambda usage: None
 
 DEFAULT_MODEL = 'gemini-2.5-flash'
 MODEL_LABELS = {
@@ -109,7 +110,7 @@ def _bundled_bin_dir() -> Optional[Path]:
     if not getattr(sys, 'frozen', False):
         return None
     bundled = Path(sys._MEIPASS) / 'bin'  # type: ignore[attr-defined]
-    if (bundled / 'ffmpeg').exists():
+    if (bundled / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')).exists():
         return bundled
     return None
 
@@ -133,7 +134,7 @@ def _ffmpeg_bin(name: str) -> str:
     """
     bundled = _bundled_bin_dir()
     if bundled is not None:
-        binary = bundled / name
+        binary = bundled / (name + '.exe' if os.name == 'nt' else name)
         if binary.exists():
             return str(binary)
     return name  # rely on PATH
@@ -286,7 +287,7 @@ def write_metadata(input_path: str, output_path: str,
 
     result = subprocess.run([
         _ffmpeg_bin('ffmpeg'), '-y', '-i', input_path,
-        '-c', 'copy',
+        '-map', '0', '-c', 'copy',
         '-movflags', 'use_metadata_tags',
         '-metadata', f'title={title}',
         '-metadata', f'description={description}',
@@ -370,7 +371,7 @@ def restore_metadata(input_path: str, output_path: str,
     """Restore original metadata to video file."""
     cmd = [
         _ffmpeg_bin('ffmpeg'), '-y', '-i', input_path,
-        '-c', 'copy',
+        '-map', '0', '-c', 'copy',
         '-movflags', 'use_metadata_tags',
     ]
 
@@ -478,6 +479,7 @@ Based on the video content, provide:
             except Exception:
                 pass
 
+            _on_usage(getattr(response, 'usage_metadata', None))
             if response.text is None:
                 raise ValueError("Empty response from model")
             return VideoMetadata.model_validate_json(response.text)
@@ -613,6 +615,7 @@ def analyze_video_with_frames(video_path: str, client: genai.Client,
                     model=model,
                     contents=contents,
                 )
+                _on_usage(getattr(response, 'usage_metadata', None))
                 if response.text is None:
                     raise ValueError("Empty response from model")
                 fixed_response = response.text.replace("```json", "").replace("```", "").strip()
