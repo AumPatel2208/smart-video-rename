@@ -62,6 +62,18 @@ Eligible projects can use supported models free within [limits](https://ai.googl
 
 While running, show the current file, stage and completed count. Keep Stop and copyable diagnostics. Stop scheduling work, clean temporary files, retain completed results and offer retry for failed clips only. Review allows skipping clips, editing names with extensions locked and resolving duplicate or invalid names. Finish with saved, skipped and failed counts. Open folder and Show backup are primary recovery routes.
 
+## History & Restore
+
+Keep one timestamped JSON recovery record per saved batch in the current user’s local app data under Backups. Use a unique batch ID to avoid collisions. Keep records across restarts and updates, independently of the recent jobs list. Leave video folders clean by default. Offer “Also save a JSON copy beside my videos” in Settings. Preserve the CLI’s current backup location and leave existing files in place.
+
+History lists date, folder, mode, clip count and completion status. Each entry offers **Preview restore**, **Export JSON…** and **Show in folder**. Export saves a copy to a destination the user chooses without moving the internal record. Support selecting multiple batches for export. Make export available offline even when the footage drive is disconnected. Explain that records contain file paths and metadata and may be lost if app data is erased. Recommend exporting to a separate drive for safekeeping.
+
+Write a versioned recovery record before changing media. Save absolute paths, original metadata, intended outputs and mode, excluding credentials. Update atomically as each file succeeds. If a write fails, stop further changes and show the recovery location and retry action. After interruption, flag pending entries for inspection before undo. Never silently purge records.
+
+Open backup JSON accepts exported and legacy records. Resolve media from recorded paths independently of the JSON location. Ask the user to locate missing folders or clarify legacy relative paths. Validate imported records and preview all affected paths before changes. Dispatch restore by mode so copies and links never pass through the legacy move-back operation.
+
+Test restart, interrupted saves, full disk, disconnected drives, export and reimport from another folder, unknown record versions and legacy relative paths. Verify that exporting leaves the internal record intact and that restore needs no API key.
+
 ## Production sequence after design approval
 
 1. **Protect existing behavior.** Keep the Python CLI and NiceGUI app runnable. Capture fixture tests for flags, JSON, CSV, cancellation and restore. Current process_single_video removes the source after writing even across folders. Implement copy as a separate operation with no source deletion. Verify space, permissions, unchanged sources and collision-free destinations before writing. Use temporary outputs, validate before publishing and journal each success. Never overwrite unrelated files.
