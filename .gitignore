@@ -20,3 +20,17 @@ bin/ffprobe
 
 # Generated scratch output
 output_frames/
+
+node_modules/
+.next/
+desktop/out/
+desktop/src-tauri/icons/android/
+desktop/src-tauri/icons/ios/
+desktop/next-env.d.ts
+*.tsbuildinfo
+bin/ffmpeg.exe
+bin/ffprobe.exe
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/binaries/
+desktop/.venv/
