@@ -29,10 +29,10 @@ AI-powered video organization and metadata backup/restore.
 
 ## Features
 
-- **Proxy uploads:** 
+- **Proxy uploads:**
   - Automatically generates 360p proxy files under a configurable size limit (default 20MB) to upload to Gemini.
-  - For image+text (no-audio) models, i.e. Gemma, it extracts 32frames from video and uses whisper for transcription to provide metadata
-- **AI Metadata Analysis:** Uses Google Gemini or Gemma models to analyze video content and suggest descriptive filenames, concise descriptions, and relevant tags.
+  - Uses Gemini's native video, image, and audio understanding through the Gemini API.
+- **AI Metadata Analysis:** Uses Google Gemini to analyze video content and suggest descriptive filenames, concise descriptions, and relevant tags.
 - **Slate/Clapperboard Detection: (UNTESTED)** Optionally detects Scene, Shot, and Take information from visible slates/clapperboards in the video.
 - **Metadata Writing:** Updates video files with new metadata (title, description, tags) using ffmpeg (no re-encoding).
 - **Backup & Restore:** Creates a JSON backup log for all processed videos, allowing full restore of filenames and metadata.
@@ -55,7 +55,7 @@ python video_rename.py /path/to/videos
 - `--output-dir` / `-o`: Output directory for renamed videos (default: same as input)
 - `--extensions` / `-e`: Video file extensions to process (default: .mp4 .mov .avi .mkv .webm .m4v)
 - `--max-proxy-size` / `-s`: Maximum proxy file size in MB (default: 20)
-- `--model` / `-m`: AI model to use (`gemini-2.5-flash` or `gemma-3-27b-it`)
+- `--model` / `-m`: AI model code to use; the desktop app can refresh available Gemini/Gemma options from ModelService.ListModels (default: `gemini-2.5-flash`)
 - `--restore` / `-r <backup.json>`: Restore videos from a backup JSON file
 
 ### Output
