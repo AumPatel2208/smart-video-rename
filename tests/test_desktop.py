@@ -239,3 +239,132 @@ def test_restore_legacy_media(job, tmp_path):
     assert view["mode"] == "legacy" and not view["rows"][0]["issue"]
     assert run(dict(req, action="restore", preview=view), tmp_path) == 1
     assert vr.get_video_metadata(job["rows"][0]["path"]).title == "Before"
+
+
+@pytest.mark.parametrize(
+    "model,host",
+    [
+        ("qwen3-vl:4b", "127.0.0.1"),
+        ("smolvlm2-2.2b", "127.0.0.1"),
+        ("gpt-6-luna", "api.openai.com"),
+        ("claude-haiku-5-5", "api.anthropic.com"),
+    ],
+)
+def test_frame_analysis(job, tmp_path, monkeypatch, model, host):
+    import vision
+
+    monkeypatch.setattr(
+        worker, "credentials", lambda *_: pytest.fail("Google credentials")
+    )
+    monkeypatch.setattr(vr.genai, "Client", lambda **_: pytest.fail("Google client"))
+    calls = []
+
+    def respond(connection, path, payload, headers=None):
+        calls.append(connection.host)
+        assert "google-secret" not in str((payload, headers))
+        if host == "127.0.0.1":
+            assert not headers
+        else:
+            assert "provider-secret" in str(headers)
+        text = json.dumps(
+            dict(
+                filename="../Blue Sky!",
+                description="Blue sky",
+                tags=["blue", "sky", "day"],
+                scene="1",
+                shot="A",
+                take=None,
+            )
+        )
+        if path == "/api/chat":
+            return {"message": {"content": text}}
+        if path == "/v1/chat/completions":
+            return {"choices": [{"message": {"content": text}}]}
+        if path == "/v1/responses":
+            return {"output": [{"content": [{"type": "output_text", "text": text}]}]}
+        assert path == "/v1/messages"
+        return {"content": [{"type": "text", "text": text}]}
+
+    monkeypatch.setattr(vision, "request", respond)
+    result = run(
+        dict(
+            job,
+            action="analyse",
+            model=model,
+            key="google-secret",
+            providerKey="provider-secret",
+            workers=3,
+            proxy=20,
+            slate=True,
+        ),
+        tmp_path,
+    )
+    assert calls == [host]
+    assert result[0]["meta"]["filename"] == "blue_sky"
+    assert result[0]["meta"]["shot"] == "A"
+
+
+def test_local_failure_stays_local(job, tmp_path, monkeypatch):
+    import vision
+
+    monkeypatch.setattr(worker, "credentials", lambda *_: pytest.fail("cloud fallback"))
+    monkeypatch.setattr(
+        vision, "request", lambda *_: {"message": {"content": "invalid"}}
+    )
+    result = run(
+        dict(
+            job, action="analyse", model="qwen3-vl:4b", workers=1, proxy=20, slate=False
+        ),
+        tmp_path,
+    )
+    assert result[0]["error"] and not result[0]["meta"]
+
+
+def test_unknown_model_never_uses_google(tmp_path, monkeypatch):
+    monkeypatch.setattr(vr.genai, "Client", lambda **_: pytest.fail("Google fallback"))
+    with pytest.raises(ValueError, match="Unknown model"):
+        vr.run_processing(str(tmp_path), model="qwen3-vl:typo", dry_run=True)
+
+
+def test_shared_sheet_matches_ollama(tmp_path, monkeypatch):
+    from PIL import Image
+    import vision
+
+    frames = []
+    for color in ("blue", "red"):
+        path = tmp_path / (color + ".jpg")
+        Image.new("RGB", (32, 32), color).save(path)
+        frames.append(path)
+    seen = []
+
+    def generate(model, images, *args):
+        seen.append(images)
+        return json.dumps(
+            dict(
+                filename="blue_red",
+                description="Two colours",
+                tags=["blue", "red", "colour"],
+            )
+        )
+
+    monkeypatch.setattr(vision, "generate", generate)
+    vision.infer("qwen3-vl:4b", frames, "", False)
+    vision.infer(vision.SMOL, frames, "", False, shared_sheet=True)
+    vision.infer(vision.SMOL, frames, "", False)
+    vision.infer("qwen3-vl:4b-instruct", frames, "", False)
+    assert seen[2] == seen[3]
+    assert seen[0] == seen[1]
+    assert len(seen[0]) == 1 and len(seen[2]) == 2
+
+
+def test_comparison_retains_motion_and_scene_changes(tmp_path):
+    from scripts.compare_local import samples
+    import vision
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg required for sample clips")
+    for clip, count in zip(samples(tmp_path), [1, 1, 1, 6, 3]):
+        folder = tmp_path / clip.stem
+        folder.mkdir()
+        frames = vr.extract_frames(str(clip), str(folder), 7)
+        assert len(vision.unique_frames(frames)) == count

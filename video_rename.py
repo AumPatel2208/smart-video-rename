@@ -11,6 +11,7 @@ This tool processes videos in a directory:
 """
 
 import argparse
+import vision
 import csv
 import json
 import os
@@ -347,7 +348,7 @@ def extract_frames(video_path: str, output_dir: str, num_frames: int = 32) -> Li
 
     result = subprocess.run([
         _ffmpeg_bin('ffmpeg'), '-y', '-i', video_path,
-        '-vf', f"{fps_filter},scale=512:-1",  # Scale to 512px width for efficiency
+        '-vf', f"{fps_filter},scale=512:512:force_original_aspect_ratio=decrease",
         '-vframes', str(num_frames),
         '-q:v', '2',  # High quality JPEG
         output_pattern
@@ -512,12 +513,12 @@ def analyze_video_with_frames(video_path: str, client: genai.Client,
                                detect_slate: bool = False,
                                num_frames: int = 32,
                                model: str = DEFAULT_MODEL) -> VideoMetadata:
-    """Analyze video using extracted frames and audio transcription (for Gemma model).
+    """Analyze video using extracted frames and audio transcription.
 
     This function:
     1. Extracts audio and transcribes it with Whisper
     2. Extracts evenly-spaced frames from the video
-    3. Sends frames + transcription to Gemma for analysis
+    3. Sends frames and transcription to the selected model
 
     Args:
         video_path: Path to the video file (can be original or proxy)
@@ -555,6 +556,12 @@ def analyze_video_with_frames(video_path: str, client: genai.Client,
             raise ValueError("Failed to extract frames from video")
 
         _log(f"  Extracted {len(frame_paths)} frames")
+
+        if model in vision.MODELS:
+            _log(f"  Analyzing frames with {model}...")
+            return VideoMetadata(**vision.infer(
+                model, frame_paths, transcription, detect_slate, client
+            ))
 
         frames = []
         for frame_path in frame_paths:
@@ -806,13 +813,14 @@ def process_single_video(video_path: Path, output_dir: Path,
 
     use_gemma = model.startswith('gemma-')
 
-    if use_gemma:
-        _log("  Analyzing with Gemma (frames + audio transcription)...")
+    if use_gemma or model in vision.MODELS:
+        _log(f"  Analyzing with {model} (frames + audio transcription)...")
         if detect_slate:
             _log("  (Slate detection enabled)")
         try:
             new_metadata = analyze_video_with_frames(
-                str(video_path), client, detect_slate, model=model
+                str(video_path), client, detect_slate,
+                num_frames=7 if model in vision.MODELS else 32, model=model
             )
         except Exception as e:
             _log(f"  Error analyzing video: {e}")
@@ -987,7 +995,7 @@ def run_processing(
 
     Args:
         directory: Path to directory containing videos.
-        api_key: Google API key. If None, reads GOOGLE_API_KEY from env/.env.
+        api_key: Key for the selected cloud service. Local models ignore this.
         dry_run: Preview changes without writing anything.
         output_dir: Where to write renamed files. Defaults to input directory.
         extensions: Video extensions to scan. Defaults to DEFAULT_EXTENSIONS.
@@ -995,7 +1003,7 @@ def run_processing(
         workers: Thread count when parallel=True.
         max_proxy_size: Proxy size cap in MB (Gemini model only).
         detect_slate: Extract scene/shot/take from clapperboard.
-        model: Gemini API model code. Stale saved model names are mapped to the default.
+        model: Local or cloud model identifier. Legacy Google aliases map to the default.
         on_progress: Callable(str) that receives log messages. Defaults to print.
 
     Returns:
@@ -1011,7 +1019,9 @@ def run_processing(
     if requested_model != model:
         _log(f"Model '{requested_model}' is no longer available; using '{model}' instead.")
 
-    if api_key:
+    if model not in vision.MODELS and not model.startswith(MODEL_FAMILIES):
+        raise ValueError(f"Unknown model '{model}'. Check the model name before analysis.")
+    if api_key and model not in vision.MODELS:
         os.environ['GOOGLE_API_KEY'] = api_key
 
     input_dir = Path(directory)
@@ -1032,8 +1042,13 @@ def run_processing(
     for vf in video_files:
         _log(f"  - {vf.name}")
 
-    _log("\nInitializing Gemini AI client...")
-    client = genai.Client()
+    if model in vision.MODELS:
+        client = api_key if model in vision.KEYS else None
+        if model in vision.LOCAL:
+            parallel = False
+    else:
+        _log("\nInitializing Gemini AI client...")
+        client = genai.Client()
 
     backup = BackupLog(
         created_at=datetime.now().isoformat(),
@@ -1197,8 +1212,7 @@ Output:
         type=str,
         default=DEFAULT_MODEL,
         help=(
-            'AI model code to use. The app can refresh this list from '
-            f'ModelService.ListModels. Default: {DEFAULT_MODEL}'
+            f'Google model or {", ".join(sorted(vision.MODELS))}. Default: {DEFAULT_MODEL}'
         )
     )
 

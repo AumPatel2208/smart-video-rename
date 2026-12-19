@@ -44,6 +44,14 @@ import {
 } from "./model";
 
 import { Thumb, ReviewTable } from "./Clips";
+const localModels = [
+  "qwen3-vl:4b-instruct",
+  "qwen3-vl:4b",
+  "smolvlm2-2.2b",
+  "qwen3-vl:2b",
+  "qwen3-vl:8b",
+  "gemma3:4b",
+];
 const pages = [
   "Connect",
   "Choose clips",
@@ -157,6 +165,17 @@ export default function App() {
     dest,
     mode,
   };
+  const [provider, setProvider] = useState("local");
+  const [localModel, setLocalModel] = useState(localModels[0]);
+  const [providerKey, setProviderKey] = useState("");
+  const local = provider === "local";
+  const google = provider === "google";
+  const model = local ? localModel : google ? cfg.model : provider;
+  function switchProvider(next: string) {
+    setProvider(next);
+    setProviderKey("");
+    connect(false);
+  }
   const auth = { key: uid ? "" : key.trim(), uid };
   const progress = (s: string) => {
     if (!running.current) return;
@@ -213,6 +232,7 @@ export default function App() {
         setLegacy(r.legacy);
         const active = localStorage.getItem("active");
         if (active && r.accounts[active] && !running.current) {
+          setProvider("google");
           setUid(active);
           connect(true);
           go(1);
@@ -287,6 +307,7 @@ export default function App() {
         remember: remember || legacyIndex !== undefined,
         legacy: legacyIndex,
       });
+      setProvider("google");
       setModels(r.models);
       setAccounts(r.accounts);
       setUid(r.uid || "");
@@ -311,8 +332,9 @@ export default function App() {
     close();
     await task("Checking destination", async () => {
       const results = await send<Partial<Clip>[]>("analyse", {
-        ...auth,
+        ...(google ? auth : local ? {} : { providerKey: providerKey.trim() }),
         ...opts,
+        model,
         rows: pending.map(({ path, stamp }) => ({ path, stamp })),
       });
       setClips((list) =>
@@ -374,28 +396,63 @@ export default function App() {
         tell("Exported " + n + " record(s) to " + out);
       });
   }
+  const localPicker = (
+    <label>
+      Local model
+      <select
+        value={localModel}
+        onChange={(e) => setLocalModel(e.target.value)}
+      >
+        {localModels.map((code) => (
+          <option key={code} value={code}>
+            {code === "smolvlm2-2.2b"
+              ? "SmolVLM2 2.2B · llama.cpp"
+              : code + " · Ollama"}
+          </option>
+        ))}
+      </select>
+      <small>
+        {localModel === "smolvlm2-2.2b"
+          ? "Start llama.cpp in Terminal"
+          : "Start Ollama and download once in Terminal"}
+      </small>
+      <code>
+        {localModel === "smolvlm2-2.2b"
+          ? "llama-server -hf ggml-org/SmolVLM2-2.2B-Instruct-GGUF:Q4_K_M --port 18081 -c 8192"
+          : "ollama pull " + localModel}
+      </code>
+    </label>
+  );
   const advanced = (
     <details className="advanced">
       <summary>Advanced options</summary>
       <div className="grid">
-        <label>
-          Model
-          <input
-            list="models"
-            value={cfg.model}
-            onChange={(e) => change({ model: e.target.value })}
-          />
-          <datalist id="models">
-            {Object.entries(models).map(([code, title]) => (
-              <option key={code} value={code}>
-                {title}
-              </option>
-            ))}
-          </datalist>
-        </label>
-        <button disabled={!connected} onClick={() => test(undefined, true)}>
-          <RefreshCw /> Refresh models
-        </button>
+        {local ? (
+          localPicker
+        ) : !google ? (
+          <strong>{model}</strong>
+        ) : (
+          <>
+            <label>
+              Model
+              <input
+                list="models"
+                value={cfg.model}
+                onChange={(e) => change({ model: e.target.value })}
+              />
+              <datalist id="models">
+                {Object.entries(models).map(([code, title]) => (
+                  <option key={code} value={code}>
+                    {title}
+                  </option>
+                ))}
+              </datalist>
+            </label>
+            <button disabled={!connected} onClick={() => test(undefined, true)}>
+              <RefreshCw /> Refresh models
+            </button>
+          </>
+        )}
         <label>
           File types · applies to next scan
           <input
@@ -403,16 +460,18 @@ export default function App() {
             onChange={(e) => change({ extensions: e.target.value })}
           />
         </label>
-        <label>
-          Preview size target (MB)
-          <input
-            type="number"
-            min="1"
-            max="2000"
-            value={cfg.proxy}
-            onChange={(e) => change({ proxy: +e.target.value })}
-          />
-        </label>
+        {google && (
+          <label>
+            Preview size target (MB)
+            <input
+              type="number"
+              min="1"
+              max="2000"
+              value={cfg.proxy}
+              onChange={(e) => change({ proxy: +e.target.value })}
+            />
+          </label>
+        )}
         <label>
           <input
             type="checkbox"
@@ -421,15 +480,17 @@ export default function App() {
           />{" "}
           Detect clapperboards (experimental)
         </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={cfg.parallel}
-            onChange={(e) => change({ parallel: e.target.checked })}
-          />{" "}
-          Process simultaneously
-        </label>
-        {cfg.parallel && (
+        {!local && (
+          <label>
+            <input
+              type="checkbox"
+              checked={cfg.parallel}
+              onChange={(e) => change({ parallel: e.target.checked })}
+            />{" "}
+            Process simultaneously
+          </label>
+        )}
+        {!local && cfg.parallel && (
           <label>
             Workers (uses quota faster)
             <input
@@ -494,105 +555,167 @@ export default function App() {
           <>
             <h1>
               <Sparkles className="star" />
-              Connect Gemini
+              Choose AI provider
             </h1>
-            <p className="lead">
-              Google analyses smaller copies of your clips.
-            </p>
-            <div className="steps">
-              <div>
-                <b>1</b>
-                <External to="studio">Open Google AI Studio</External>
-              </div>
-              <div>
-                <b>2</b>
-                <section>
-                  <strong>Create an API key</strong>
-                  <small>
-                    Sign in, choose a project, then copy your key.{" "}
-                    <External to="keys">Step-by-step guide</External>
-                  </small>
-                </section>
-              </div>
-              <div>
-                <b>3</b>
-                <section>
-                  <strong>Paste your key</strong>
-                  {Object.keys(accounts).length > 0 && (
-                    <select
-                      aria-label="Saved keys"
-                      value={uid}
-                      onChange={(e) => {
-                        setUid(e.target.value);
-                        setKey("");
-                        connect(false);
-                      }}
-                    >
-                      <option value="">Use another key</option>
-                      {Object.entries(accounts).map(([id, title]) => (
-                        <option key={id} value={id}>
-                          {title}
-                        </option>
-                      ))}
-                    </select>
+            <label>
+              Analysis service
+              <select
+                value={provider}
+                onChange={(e) => switchProvider(e.target.value)}
+              >
+                <option value="local">On this device</option>
+                <option value="google">Google Gemini</option>
+                <option value="gpt-6-luna">OpenAI · GPT-6 Luna</option>
+                <option value="claude-haiku-5-5">
+                  Anthropic · Claude Haiku 5.5
+                </option>
+              </select>
+            </label>
+            {!google ? (
+              <>
+                <p className="lead">
+                  {local
+                    ? "Analyse frames on this device without an API key. Keep the local server running."
+                    : "API billing applies. Your key stays in memory for this session."}
+                </p>
+                <div className="panel">
+                  {local ? (
+                    localPicker
+                  ) : (
+                    <label>
+                      {provider === "gpt-6-luna" ? "OpenAI" : "Anthropic"} API
+                      key
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={providerKey}
+                        onChange={(e) => {
+                          setProviderKey(e.target.value);
+                          connect(false);
+                        }}
+                      />
+                    </label>
                   )}
-                  {!uid && (
-                    <>
-                      <div className="password">
-                        <input
-                          aria-label="API key"
-                          autoComplete="off"
-                          type={show ? "text" : "password"}
-                          placeholder="Your Google API key"
-                          value={key}
+                </div>
+                <footer>
+                  <button
+                    className="primary"
+                    disabled={!local && !providerKey.trim()}
+                    onClick={() => {
+                      if (demo) reset();
+                      localStorage.removeItem("active");
+                      connect(true);
+                      go(1);
+                    }}
+                  >
+                    Continue <ArrowRight />
+                  </button>
+                  <button className="text" onClick={example}>
+                    Try sample clips <ArrowRight />
+                  </button>
+                </footer>
+              </>
+            ) : (
+              <>
+                <p className="lead">
+                  Google analyses smaller copies of your clips.
+                </p>
+                <div className="steps">
+                  <div>
+                    <b>1</b>
+                    <External to="studio">Open Google AI Studio</External>
+                  </div>
+                  <div>
+                    <b>2</b>
+                    <section>
+                      <strong>Create an API key</strong>
+                      <small>
+                        Sign in, choose a project, then copy your key.{" "}
+                        <External to="keys">Step-by-step guide</External>
+                      </small>
+                    </section>
+                  </div>
+                  <div>
+                    <b>3</b>
+                    <section>
+                      <strong>Paste your key</strong>
+                      {Object.keys(accounts).length > 0 && (
+                        <select
+                          aria-label="Saved keys"
+                          value={uid}
                           onChange={(e) => {
-                            setKey(e.target.value);
+                            setUid(e.target.value);
+                            setKey("");
                             connect(false);
                           }}
-                        />
-                        <button
-                          aria-label="Toggle key visibility"
-                          onClick={() => setShow(!show)}
                         >
-                          {show ? <EyeOff /> : <Eye />}
-                        </button>
-                      </div>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={remember}
-                          onChange={(e) => setRemember(e.target.checked)}
-                        />{" "}
-                        Remember in my system keychain
-                      </label>
-                    </>
-                  )}
-                </section>
-              </div>
-            </div>
-            <div className="panel row">
-              <Info />
-              <section>
-                <strong>Free within limits</strong>
-                <small>
-                  Paid projects are billed by token. No Gemini subscription
-                  needed.
-                </small>
-              </section>
-              <External to="pricing">View pricing</External>
-            </div>
-            <footer>
-              <button
-                className="primary"
-                disabled={!uid && !key.trim()}
-                onClick={() => test()}
-              >
-                <Sparkles /> Test connection
-              </button>
-              <button className="text" onClick={example}>
-                Try sample clips <ArrowRight />
-              </button>
-            </footer>
+                          <option value="">Use another key</option>
+                          {Object.entries(accounts).map(([id, title]) => (
+                            <option key={id} value={id}>
+                              {title}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {!uid && (
+                        <>
+                          <div className="password">
+                            <input
+                              aria-label="API key"
+                              autoComplete="off"
+                              type={show ? "text" : "password"}
+                              placeholder="Your Google API key"
+                              value={key}
+                              onChange={(e) => {
+                                setKey(e.target.value);
+                                connect(false);
+                              }}
+                            />
+                            <button
+                              aria-label="Toggle key visibility"
+                              onClick={() => setShow(!show)}
+                            >
+                              {show ? <EyeOff /> : <Eye />}
+                            </button>
+                          </div>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={remember}
+                              onChange={(e) => setRemember(e.target.checked)}
+                            />{" "}
+                            Remember in my system keychain
+                          </label>
+                        </>
+                      )}
+                    </section>
+                  </div>
+                </div>
+                <div className="panel row">
+                  <Info />
+                  <section>
+                    <strong>Free within limits</strong>
+                    <small>
+                      Paid projects are billed by token. No Gemini subscription
+                      needed.
+                    </small>
+                  </section>
+                  <External to="pricing">View pricing</External>
+                </div>
+                <footer>
+                  <button
+                    className="primary"
+                    disabled={!uid && !key.trim()}
+                    onClick={() => test()}
+                  >
+                    <Sparkles /> Test connection
+                  </button>
+                  <button className="text" onClick={example}>
+                    Try sample clips <ArrowRight />
+                  </button>
+                </footer>
+              </>
+            )}
           </>
         )}
         {page === 1 && (
@@ -623,7 +746,7 @@ export default function App() {
                   ) : (
                     <div className="row">
                       <button className="primary" onClick={() => go(0)}>
-                        Connect Gemini
+                        Choose AI provider
                       </button>
                       <button onClick={example}>Try sample clips</button>
                     </div>
@@ -726,9 +849,10 @@ export default function App() {
                     disabled={
                       !selected.length ||
                       (!demo &&
-                        (!cfg.model.trim() ||
-                          cfg.proxy < 1 ||
-                          cfg.proxy > 2000 ||
+                        ((google &&
+                          (!/^(gemini-|gemma-)/.test(cfg.model) ||
+                            cfg.proxy < 1 ||
+                            cfg.proxy > 2000)) ||
                           !connected))
                     }
                     onClick={() =>
@@ -954,6 +1078,7 @@ export default function App() {
                 {uid === id && <Check />}
                 <button
                   onClick={() => {
+                    switchProvider("google");
                     setUid(id);
                     setKey("");
                     connect(false);
@@ -985,6 +1110,7 @@ export default function App() {
             ))}
             <button
               onClick={() => {
+                switchProvider("google");
                 setUid("");
                 setKey("");
                 localStorage.removeItem("active");
@@ -1054,35 +1180,64 @@ export default function App() {
       )}
       {modal === "analyse" && (
         <Sheet close={close}>
-          <h2>
-            Send {pending.length} {pending.length === 1 ? "clip" : "clips"} to
-            Google?
-          </h2>
-          <p>
-            {cfg.model.startsWith("gemma-")
-              ? "Sends frames and a transcript. Local transcription may download Whisper on first use."
-              : "Sends smaller videos" +
-                (pending.some((c) => c.audio) ? " with audio" : "") +
-                "."}{" "}
-            Previewing suggestions uses tokens even if you never save.
-          </p>
-          <p>
-            {cfg.model} · {estimate(cfg.model, pending)}
-          </p>
-          <p>
-            Free usage has limits. Paid projects can be charged immediately.
-            Google may use unpaid submissions to improve products where
-            applicable.
-          </p>
-          <div className="actions">
-            <External to="billing">Check billing</External>
-            <External to="pricing">Pricing</External>
-            <External to="terms">Data terms</External>
-          </div>
+          {!google ? (
+            <>
+              <h2>
+                Analyse {pending.length}{" "}
+                {pending.length === 1 ? "clip" : "clips"} with {model}?
+              </h2>
+              <p>
+                {local
+                  ? "Frames and transcripts go to the local model server on this device. No cloud fallback."
+                  : "Frames and transcripts will be sent to " +
+                    (model === "gpt-6-luna" ? "OpenAI" : "Anthropic") +
+                    ". API charges apply even if you discard suggestions."}
+              </p>
+              {!local && (
+                <p>
+                  Example batch cost: US${(pending.length * 0.0006).toFixed(4)}{" "}
+                  at 5,000 input and 200 output tokens per clip ($0.10 and $0.50
+                  per million). Actual usage and rates can vary.
+                </p>
+              )}
+              <p>
+                Audio is transcribed locally. Whisper may download its model on
+                first use.
+              </p>
+            </>
+          ) : (
+            <>
+              <h2>
+                Send {pending.length} {pending.length === 1 ? "clip" : "clips"}{" "}
+                to Google?
+              </h2>
+              <p>
+                {cfg.model.startsWith("gemma-")
+                  ? "Sends frames and a transcript. Local transcription may download Whisper on first use."
+                  : "Sends smaller videos" +
+                    (pending.some((c) => c.audio) ? " with audio" : "") +
+                    "."}{" "}
+                Previewing suggestions uses tokens even if you never save.
+              </p>
+              <p>
+                {cfg.model} · {estimate(cfg.model, pending)}
+              </p>
+              <p>
+                Free usage has limits. Paid projects can be charged immediately.
+                Google may use unpaid submissions to improve products where
+                applicable.
+              </p>
+              <div className="actions">
+                <External to="billing">Check billing</External>
+                <External to="pricing">Pricing</External>
+                <External to="terms">Data terms</External>
+              </div>
+            </>
+          )}
           <footer>
             <button onClick={close}>Cancel</button>
             <button className="primary" onClick={analyse}>
-              Send and analyse
+              {local ? "Analyse locally" : "Send and analyse"}
             </button>
           </footer>
         </Sheet>
