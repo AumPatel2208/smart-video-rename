@@ -7,10 +7,12 @@ AI-powered video organization with metadata backup/restore.
 > Note: This is a vibe coded project that's been tested and is working on [Amenno's](https://www.amenno.co.uk) pipeline.
 
 
+For a local CLI preview, start the corresponding server as described in the desktop guide, then run `python video_rename.py /path/to/clips --dry-run --model qwen3-vl:4b-instruct` or use `--model smolvlm2-2.2b`. Cloud alternatives include `gpt-6-luna` with `OPENAI_API_KEY` and `claude-haiku-5-5` with `ANTHROPIC_API_KEY`.
+
 ## Features
 - **Batch process videos in a directory**
 - **Creates 360p proxy (<20MB) using FFmpeg to upload to AI**
-- **Analyze video content with Google Gemini AI**
+- **Analyze locally with Qwen3-VL or SmolVLM2, or use Gemini, Luna or Haiku**
 
 - **Rename with suggested filename + metadata description, and tags**
 - **Update video metadata and rename files**
@@ -21,7 +23,7 @@ AI-powered video organization with metadata backup/restore.
 ## Requirements
 - Python 3.9+
 - FFmpeg installed (`brew install ffmpeg`)
-- Google Gemini API key (set as `GOOGLE_API_KEY` in `.env`)
+- [Local model setup](desktop/README.md#first-use) or a key for the selected cloud provider
 - Python packages: `google-genai`, `pydantic`, `python-dotenv`
 
 
@@ -69,7 +71,7 @@ python video_rename.py /path/to/videos
 
 - Python 3.9+
 - ffmpeg, ffprobe
-- Google Gemini API credentials
+- Google API credentials for Gemini only
 - whisper, pillow, pydantic, python-dotenv
 
 ## Example

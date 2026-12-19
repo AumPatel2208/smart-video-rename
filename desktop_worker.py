@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 import desktop_engine as engine
 import video_rename as vr
+import vision
 
 SERVICE = "com.smartvideorename.desktop"
 lock = threading.Lock()
@@ -193,6 +194,13 @@ def analyse(job, key, stopped):
         ):
             progress(s)
         if s.startswith(("Error analyzing", "Error: Failed")):
+            if job["model"] in vision.MODELS and s.startswith("Error analyzing"):
+                usage.error = (
+                    s.split(": ", 1)[-1]
+                    if "HTTP " in s or "Could not reach" in s
+                    else "Check frames and model output."
+                )
+                return
             usage.error = (
                 api_error(s)
                 if "analyzing" in s
@@ -202,7 +210,7 @@ def analyse(job, key, stopped):
     vr._log = log
 
     def work():
-        client = vr.genai.Client(api_key=key)
+        client = key if job["model"] in vision.MODELS else vr.genai.Client(api_key=key)
         while not stopped():
             row = next(pending, None)
             if not row:
@@ -222,6 +230,7 @@ def analyse(job, key, stopped):
                     float(job["proxy"]),
                     job["slate"],
                     model=job["model"],
+                    include_speech=False,
                 )
                 result = dict(
                     path=str(p),
@@ -235,6 +244,8 @@ def analyse(job, key, stopped):
             progress(f"{len(results)} of {len(job['rows'])} finished")
 
     workers = min(16, max(1, int(job["workers"])), len(job["rows"]))
+    if job["model"] in vision.LOCAL:
+        workers = 1
     with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(lambda _: work(), range(workers)))
     return results
@@ -247,10 +258,21 @@ def run(job, root, stopped):
     vr._log = lambda *args: None
     if action in ("accounts", "connect", "forget"):
         return credentials(job, root)
+    if action == "probe":
+        return vision.infer(vision.SMOL, [job["image"]], "", False, job["runtime"])
     if action == "scan":
         return scan(job, stopped)
     if action == "analyse":
         engine.preflight(job, [Path(r["path"]) for r in job["rows"]])
+        model = job["model"]
+        if model in vision.LOCAL:
+            return analyse(job, job.get("runtime"), stopped)
+        if model in vision.KEYS:
+            engine.check(job.get("providerKey"), "Enter the provider API key.")
+            return analyse(job, job["providerKey"], stopped)
+        engine.check(
+            model.startswith(("gemini-", "gemma-")), "Choose a supported model."
+        )
         return analyse(job, credentials(job, root), stopped)
     if action == "save":
         return engine.save(job, backups, progress, stopped)
@@ -304,6 +326,7 @@ if __name__ == "__main__":
             if isinstance(exc, (ValueError, OSError))
             else "Could not complete this operation. Check files and permissions."
         )
-        if request.get("key"):
-            message = message.replace(request["key"], "••••")
+        for field in ("key", "providerKey"):
+            if request.get(field):
+                message = message.replace(request[field], "••••")
         send(error=message)

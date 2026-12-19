@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod local_models;
 use serde_json::Value;
 use std::{
     fs,
@@ -9,6 +10,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
+static BATCH: Mutex<()> = Mutex::new(());
 static JOB: Mutex<()> = Mutex::new(());
 fn message(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -21,6 +23,11 @@ fn data(app: &AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 fn stop(app: AppHandle) -> Result<(), String> {
     fs::write(data(&app)?.join("stop"), b"stop").map_err(message)
+}
+
+#[tauri::command]
+fn list_local_models(app: AppHandle) -> Result<Value, String> {
+    local_models::list(&app)
 }
 
 #[cfg(debug_assertions)]
@@ -51,10 +58,16 @@ fn worker(app: &AppHandle) -> Result<Command, String> {
 }
 
 #[tauri::command]
-async fn execute(app: AppHandle, job: Value) -> Result<Value, String> {
+async fn execute(app: AppHandle, mut job: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = JOB.lock().map_err(message)?;
         let root = data(&app)?;
+        let _batch = if job["action"] == "analyse" {
+            Some(BATCH.try_lock().map_err(|_| "Wait for model setup.")?)
+        } else {
+            None
+        };
+        local_models::prepare(&app, &mut job)?;
         let stop_file = root.join("stop");
         if stop_file.exists() {
             fs::remove_file(stop_file).map_err(message)?;
@@ -108,7 +121,17 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![execute, stop])
-        .run(tauri::generate_context!())
-        .expect("Cannot open Smart Video Rename");
+        .invoke_handler(tauri::generate_handler![
+            execute,
+            stop,
+            list_local_models,
+            local_models::manage_model
+        ])
+        .build(tauri::generate_context!())
+        .expect("Cannot open Smart Video Rename")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                local_models::shutdown()
+            }
+        });
 }

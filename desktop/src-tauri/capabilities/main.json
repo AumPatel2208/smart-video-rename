@@ -4,6 +4,7 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
+    "dialog:allow-confirm",
     "opener:default",
     "opener:allow-reveal-item-in-dir"
   ]
