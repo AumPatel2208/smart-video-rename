@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, confirm } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   Film,
@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import {
   Clip,
+  LocalSnapshot,
   nameIssues,
   Mode,
   Preview,
@@ -170,9 +171,51 @@ export default function App() {
   const [providerKey, setProviderKey] = useState("");
   const local = provider === "local";
   const google = provider === "google";
-  const model = local ? localModel : google ? cfg.model : provider;
+  const [snapshot, setSnapshot] = useState<LocalSnapshot>();
+  const [external, setExternal] = useState(false);
+  const [setupError, setupTell] = useState("");
+  const managed = local && !external;
+  const blocked = managed && (!snapshot?.active || !!snapshot.stage);
+  useEffect(() => {
+    if (!isTauri()) return;
+    setExternal(localStorage.getItem("runtime") === "external");
+    let live = true;
+    let timer: number;
+    async function refresh() {
+      try {
+        const next = await invoke<LocalSnapshot>("list_local_models");
+        if (live) setSnapshot(next);
+      } catch (e) {
+        if (live) setupTell(String(e));
+      }
+      if (live) timer = window.setTimeout(refresh, 600);
+    }
+    void refresh();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, []);
+  async function manage(action: string) {
+    if (!snapshot) return;
+    setupTell("");
+    try {
+      await invoke("manage_model", { id: snapshot.id, action });
+      setSnapshot(await invoke<LocalSnapshot>("list_local_models"));
+    } catch (e) {
+      setupTell(String(e));
+    }
+  }
+  const model = managed
+    ? "smolvlm2-2.2b"
+    : local
+      ? localModel
+      : google
+        ? cfg.model
+        : provider;
   function switchProvider(next: string) {
     setProvider(next);
+    localStorage.setItem("selectedProvider", next);
     setProviderKey("");
     connect(false);
   }
@@ -218,6 +261,9 @@ export default function App() {
   useEffect(() => {
     const cached = localStorage.getItem("preferences");
     if (cached) configure({ ...defaults, ...JSON.parse(cached) });
+    const savedModel = localStorage.getItem("localModel");
+    if (savedModel && localModels.includes(savedModel))
+      setLocalModel(savedModel);
     setReady(true);
     if (!isTauri()) return;
     const events = [
@@ -231,7 +277,12 @@ export default function App() {
         setAccounts(r.accounts);
         setLegacy(r.legacy);
         const active = localStorage.getItem("active");
-        if (active && r.accounts[active] && !running.current) {
+        if (
+          localStorage.getItem("selectedProvider") === "google" &&
+          active &&
+          r.accounts[active] &&
+          !running.current
+        ) {
           setProvider("google");
           setUid(active);
           connect(true);
@@ -308,6 +359,7 @@ export default function App() {
         legacy: legacyIndex,
       });
       setProvider("google");
+      localStorage.setItem("selectedProvider", "google");
       setModels(r.models);
       setAccounts(r.accounts);
       setUid(r.uid || "");
@@ -335,6 +387,7 @@ export default function App() {
         ...(google ? auth : local ? {} : { providerKey: providerKey.trim() }),
         ...opts,
         model,
+        managed,
         rows: pending.map(({ path, stamp }) => ({ path, stamp })),
       });
       setClips((list) =>
@@ -396,12 +449,15 @@ export default function App() {
         tell("Exported " + n + " record(s) to " + out);
       });
   }
-  const localPicker = (
+  const externalPicker = (
     <label>
       Local model
       <select
         value={localModel}
-        onChange={(e) => setLocalModel(e.target.value)}
+        onChange={(e) => {
+          setLocalModel(e.target.value);
+          localStorage.setItem("localModel", e.target.value);
+        }}
       >
         {localModels.map((code) => (
           <option key={code} value={code}>
@@ -422,6 +478,118 @@ export default function App() {
           : "ollama pull " + localModel}
       </code>
     </label>
+  );
+  function chooseRuntime(value: boolean) {
+    setExternal(value);
+    localStorage.setItem("runtime", value ? "external" : "managed");
+    localStorage.setItem("selectedProvider", "local");
+  }
+  const m = snapshot;
+  const gb = (n: number) => (n / 1e9).toFixed(2) + " GB";
+  const needed = m
+    ? Math.max(0, m.downloadBytes - m.downloaded) + 256000000
+    : 0;
+  const localPicker = (
+    <div>
+      <label>
+        <input
+          type="radio"
+          checked={!external}
+          onChange={() => chooseRuntime(false)}
+        />{" "}
+        SmolVLM2 2.2B Instruct · 1.71 GB
+      </label>
+      {!external && m && (
+        <>
+          <p>Visual only · Best for simple shots. May miss motion or cuts.</p>
+          <small>
+            {m.repository} · {m.revision.slice(0, 8)} · {gb(m.free)} free
+          </small>
+          {!m.available ? (
+            <p>
+              Managed setup requires the Apple Silicon build with llama.cpp.
+            </p>
+          ) : m.stage ? (
+            <div>
+              <p>
+                {m.stage}{" "}
+                {m.stage.startsWith("Downloading") &&
+                  gb(m.downloaded) + " / " + gb(m.downloadBytes)}
+              </p>
+              <progress value={m.downloaded} max={m.downloadBytes} />
+              {m.stage.startsWith("Downloading") && (
+                <button onClick={() => manage("pause")}>Pause</button>
+              )}
+            </div>
+          ) : m.installed || m.damaged ? (
+            <div>
+              {m.damaged ? (
+                <p>Incomplete installation. Remove it and download again.</p>
+              ) : m.loaded && m.active ? (
+                <strong>Ready · In use</strong>
+              ) : (
+                <button onClick={() => manage("activate")}>
+                  {m.active ? "Start model" : "Use model"}
+                </button>
+              )}
+              <button
+                onClick={async () => {
+                  if (await confirm("Remove 1.71 GB of SmolVLM files?"))
+                    void manage("remove");
+                }}
+              >
+                Remove
+              </button>
+            </div>
+          ) : (
+            <div>
+              <p>{gb(needed)} needed including temporary free space.</p>
+              <button
+                className="primary"
+                disabled={m.free < needed}
+                onClick={async () => {
+                  if (
+                    await confirm(
+                      "Download and verify " +
+                        m.downloadBytes.toLocaleString() +
+                        " bytes total in " +
+                        m.location +
+                        "? Visual only.",
+                    )
+                  )
+                    void manage("install");
+                }}
+              >
+                {m.downloaded ? "Resume" : "Download & use"}
+              </button>
+              {!!m.downloaded && (
+                <button
+                  onClick={async () => {
+                    if (await confirm("Delete the partial download?"))
+                      void manage("cancel");
+                  }}
+                >
+                  Cancel download
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+      {setupError && <p role="alert">{setupError}</p>}
+      <details open={external}>
+        <summary>Advanced · External runtime</summary>
+        <label>
+          <input
+            type="radio"
+            checked={external}
+            onChange={() => chooseRuntime(true)}
+          />{" "}
+          Use my own server
+        </label>
+        {external && externalPicker}
+      </details>
+    </div>
   );
   const advanced = (
     <details className="advanced">
@@ -575,7 +743,7 @@ export default function App() {
               <>
                 <p className="lead">
                   {local
-                    ? "Analyse frames on this device without an API key. Keep the local server running."
+                    ? "Analyse frames on this device without an API key. Speech is not analysed."
                     : "API billing applies. Your key stays in memory for this session."}
                 </p>
                 <div className="panel">
@@ -603,12 +771,13 @@ export default function App() {
                     disabled={!local && !providerKey.trim()}
                     onClick={() => {
                       if (demo) reset();
-                      localStorage.removeItem("active");
+                      localStorage.setItem("selectedProvider", provider);
                       connect(true);
                       go(1);
                     }}
                   >
-                    Continue <ArrowRight />
+                    {blocked ? "Choose clips during setup" : "Continue"}{" "}
+                    <ArrowRight />
                   </button>
                   <button className="text" onClick={example}>
                     Try sample clips <ArrowRight />
@@ -757,6 +926,11 @@ export default function App() {
               <>
                 <div className="row">
                   <h1>{leaf(folder)}</h1>
+                  {!demo && (
+                    <button onClick={() => go(0)}>
+                      {blocked ? m?.stage || "Finish model setup" : model}
+                    </button>
+                  )}
                   <button className="end" onClick={reset}>
                     Change folder
                   </button>
@@ -853,7 +1027,8 @@ export default function App() {
                           (!/^(gemini-|gemma-)/.test(cfg.model) ||
                             cfg.proxy < 1 ||
                             cfg.proxy > 2000)) ||
-                          !connected))
+                          !connected ||
+                          (blocked && !!pending.length)))
                     }
                     onClick={() =>
                       pending.length ? setModal("analyse") : go(2)
@@ -944,7 +1119,10 @@ export default function App() {
               <footer>
                 <button onClick={() => go(1)}>Back</button>
                 {!!pending.length && (
-                  <button onClick={() => setModal("analyse")}>
+                  <button
+                    disabled={blocked || !connected}
+                    onClick={() => setModal("analyse")}
+                  >
                     Analyse remaining ({pending.length})
                   </button>
                 )}
@@ -1050,6 +1228,12 @@ export default function App() {
         {page === 4 && (
           <>
             <h1>Settings</h1>
+            {local && (
+              <>
+                <h2>Local models</h2>
+                {localPicker}
+              </>
+            )}
             <h2>Files and appearance</h2>
             <label>
               <input
@@ -1188,8 +1372,8 @@ export default function App() {
               </h2>
               <p>
                 {local
-                  ? "Frames and transcripts go to the local model server on this device. No cloud fallback."
-                  : "Frames and transcripts will be sent to " +
+                  ? "Frames go to the local model server on this device. No cloud fallback."
+                  : "Frames will be sent to " +
                     (model === "gpt-6-luna" ? "OpenAI" : "Anthropic") +
                     ". API charges apply even if you discard suggestions."}
               </p>
@@ -1213,7 +1397,7 @@ export default function App() {
               </h2>
               <p>
                 {cfg.model.startsWith("gemma-")
-                  ? "Sends frames and a transcript. Local transcription may download Whisper on first use."
+                  ? "Sends frames only."
                   : "Sends smaller videos" +
                     (pending.some((c) => c.audio) ? " with audio" : "") +
                     "."}{" "}

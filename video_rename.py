@@ -512,7 +512,8 @@ Based on the video content, provide:
 def analyze_video_with_frames(video_path: str, client: genai.Client,
                                detect_slate: bool = False,
                                num_frames: int = 32,
-                               model: str = DEFAULT_MODEL) -> VideoMetadata:
+                               model: str = DEFAULT_MODEL,
+                               include_speech: bool = True) -> VideoMetadata:
     """Analyze video using extracted frames and audio transcription.
 
     This function:
@@ -533,21 +534,20 @@ def analyze_video_with_frames(video_path: str, client: genai.Client,
     from PIL import Image
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        _log("  Extracting audio for transcription...")
-        audio_path = os.path.join(temp_dir, "audio.wav")
         transcription = ""
-
-        if extract_audio(video_path, audio_path):
-            _log("  Transcribing audio with Whisper...")
-            try:
-                transcription = transcribe_audio(audio_path)
-                if transcription:
-                    _log(f"  Transcription: {transcription[:100]}...")
-            except Exception as e:
-                _log(f"  Warning: Audio transcription failed: {e}")
-                transcription = ""
-        else:
-            _log("  Warning: Could not extract audio (video may be silent)")
+        if include_speech:
+            _log("  Extracting audio for transcription...")
+            audio_path = os.path.join(temp_dir, "audio.wav")
+            if extract_audio(video_path, audio_path):
+                _log("  Transcribing audio with Whisper...")
+                try:
+                    transcription = transcribe_audio(audio_path)
+                    if transcription:
+                        _log(f"  Transcription: {transcription[:100]}...")
+                except Exception as e:
+                    _log(f"  Warning: Audio transcription failed: {e}")
+            else:
+                _log("  Warning: Could not extract audio (video may be silent)")
 
         _log(f"  Extracting {num_frames} frames...")
         frame_paths = extract_frames(video_path, temp_dir, num_frames)
@@ -802,7 +802,8 @@ def process_single_video(video_path: Path, output_dir: Path,
                          max_proxy_size: float = 20.0,
                          detect_slate: bool = False,
                          csv_path: Optional[Path] = None,
-                         model: str = DEFAULT_MODEL) -> Optional[VideoBackupEntry]:
+                         model: str = DEFAULT_MODEL,
+                         include_speech: bool = True) -> Optional[VideoBackupEntry]:
     """Process a single video file and return backup entry."""
     model = normalize_model(model)
     _log(f"\nProcessing: {video_path.name}")
@@ -814,13 +815,14 @@ def process_single_video(video_path: Path, output_dir: Path,
     use_gemma = model.startswith('gemma-')
 
     if use_gemma or model in vision.MODELS:
-        _log(f"  Analyzing with {model} (frames + audio transcription)...")
+        _log(f"  Analyzing with {model} ({'frames + audio transcription' if include_speech else 'frames only'})...")
         if detect_slate:
             _log("  (Slate detection enabled)")
         try:
             new_metadata = analyze_video_with_frames(
                 str(video_path), client, detect_slate,
-                num_frames=7 if model in vision.MODELS else 32, model=model
+                num_frames=7 if model in vision.MODELS else 32, model=model,
+                include_speech=include_speech,
             )
         except Exception as e:
             _log(f"  Error analyzing video: {e}")

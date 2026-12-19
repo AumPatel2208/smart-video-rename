@@ -182,21 +182,24 @@ def generate(model, images, prompt, schema, key):
     urls = ["data:image/jpeg;base64," + image for image in images]
     fmt = dict(type="json_schema", schema=schema)
     if model == SMOL:
+        runtime = key if isinstance(key, dict) else {}
         # Bound repetitive keyword lists in llama.cpp's constrained decoder.
         schema["properties"]["tags"].update(minItems=3, maxItems=7)
         content = [dict(type="image_url", image_url=dict(url=url)) for url in urls]
         content.append(dict(type="text", text=prompt))
         result = request(
-            http.client.HTTPConnection("127.0.0.1", 18081, timeout=180),
+            http.client.HTTPConnection("127.0.0.1", runtime.get("port", 18081), timeout=180),
             "/v1/chat/completions",
             dict(
                 messages=[dict(role="user", content=content)],
+                **({"model": runtime["revision"]} if runtime else {}),
                 temperature=0,
                 max_tokens=350,
                 response_format=dict(
                     type="json_schema", json_schema=dict(name="metadata", schema=schema)
                 ),
             ),
+            {"Authorization": "Bearer " + runtime["secret"]} if runtime else None,
         )
         return result["choices"][0]["message"]["content"]
     if model not in KEYS:

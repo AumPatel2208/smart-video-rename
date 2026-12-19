@@ -137,3 +137,20 @@ export function nameIssues(clips: Clip[]) {
   }
   return issues;
 }
+
+export type LocalSnapshot = {
+  id: string;
+  title: string;
+  repository: string;
+  revision: string;
+  location: string;
+  installed: boolean;
+  damaged: boolean;
+  active: boolean;
+  loaded: boolean;
+  available: boolean;
+  stage: string;
+  downloaded: number;
+  downloadBytes: number;
+  free: number;
+};

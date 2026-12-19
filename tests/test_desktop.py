@@ -253,6 +253,8 @@ def test_restore_legacy_media(job, tmp_path):
 def test_frame_analysis(job, tmp_path, monkeypatch, model, host):
     import vision
 
+    monkeypatch.setattr(vr, "extract_audio", lambda *_: pytest.fail("audio extraction"))
+    monkeypatch.setattr(vr, "transcribe_audio", lambda *_: pytest.fail("Whisper download"))
     monkeypatch.setattr(
         worker, "credentials", lambda *_: pytest.fail("Google credentials")
     )

@@ -230,6 +230,7 @@ def analyse(job, key, stopped):
                     float(job["proxy"]),
                     job["slate"],
                     model=job["model"],
+                    include_speech=False,
                 )
                 result = dict(
                     path=str(p),
@@ -257,13 +258,15 @@ def run(job, root, stopped):
     vr._log = lambda *args: None
     if action in ("accounts", "connect", "forget"):
         return credentials(job, root)
+    if action == "probe":
+        return vision.infer(vision.SMOL, [job["image"]], "", False, job["runtime"])
     if action == "scan":
         return scan(job, stopped)
     if action == "analyse":
         engine.preflight(job, [Path(r["path"]) for r in job["rows"]])
         model = job["model"]
         if model in vision.LOCAL:
-            return analyse(job, None, stopped)
+            return analyse(job, job.get("runtime"), stopped)
         if model in vision.KEYS:
             engine.check(job.get("providerKey"), "Enter the provider API key.")
             return analyse(job, job["providerKey"], stopped)
